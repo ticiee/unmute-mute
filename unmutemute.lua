@@ -4,10 +4,16 @@ local PROTECTED = {
 "mrpopr",
 }
 
-local REASON = "jangan di mute woi (mad)"
+local ALLOWED = {
+"trixie",
+}
+
+local REASON = "Dont duct tape them"
 local DURATION_MIN = 5
-local DELAY = 3
+local DELAY = 300
 local COOLDOWN = 3
+local DROP_DELAY = 50
+local DROP_COOLDOWN = 3
 
 local curseOn = false
 local muteOn = false
@@ -15,6 +21,11 @@ local lastHit = {}
 
 local pending = false
 local handled = false
+
+local dropping = false
+local dropBusy = false
+local dropAmount = nil
+local lastDrop = 0
 
 local function clean(s)
     s = tostring(s or "")
@@ -27,6 +38,16 @@ local function is_protected(name)
     local n = clean(name)
     for _, p in ipairs(PROTECTED) do
         if clean(p) == n then
+            return true
+        end
+    end
+    return false
+end
+
+local function is_allowed(name)
+    local n = clean(name)
+    for _, a in ipairs(ALLOWED) do
+        if clean(a) == n then
             return true
         end
     end
@@ -102,11 +123,96 @@ local function dialog_hook(varlist)
     return true
 end
 
+local function drop_dialog_hook(varlist)
+    if not dropping then return false end
+    if varlist[0] ~= "OnDialogRequest" then return false end
+
+    local dlg = varlist[1]
+    if not dlg or not dlg:find("end_dialog|drop_item", 1, true) then return false end
+
+    local itemID = dlg:match("itemID|(%d+)")
+    local count = dropAmount or dlg:match("count||(%d+)")
+    if not itemID or not count then return false end
+
+    SendPacket(2, "action|dialog_return\ndialog_name|drop_item\nitemID|" .. itemID .. "|\ncount|" .. count)
+    return true
+end
+
+local function drop_all()
+    if dropBusy then return end
+    dropBusy = true
+    dropping = true
+    dropAmount = nil
+
+    log("`9Dropping all items..")
+
+    for _, v in ipairs(GetInventory()) do
+        if v.id ~= 18 and v.id ~= 32 then
+            SendPacket(2, "action|drop\n|itemID|" .. v.id)
+            Sleep(DROP_DELAY)
+        end
+    end
+
+    Sleep(500)
+    dropping = false
+    dropBusy = false
+
+    log("`9Dropped all items")
+end
+
+local function drop_one(id, amount)
+    if dropBusy then return end
+    dropBusy = true
+    dropping = true
+    dropAmount = amount
+
+    SendPacket(2, "action|drop\n|itemID|" .. id)
+
+    Sleep(800)
+    dropping = false
+    dropAmount = nil
+    dropBusy = false
+
+    log("`9Dropped item " .. id)
+end
+
+local function handle_pm(sender, text)
+    text = text:lower():gsub("^%s+", "")
+    if not text:find("^!drop") then return end
+
+    if not is_allowed(sender) then
+        log("`6Ignored drop command from " .. sender)
+        return
+    end
+
+    local now = os.time()
+    if now - lastDrop < DROP_COOLDOWN then return end
+    lastDrop = now
+
+    if text:find("^!dropall") then
+        RunThread(drop_all)
+        return
+    end
+
+    local id, amount = text:match("^!drop%s+(%d+)%s*(%d*)")
+    if id then
+        RunThread(function() drop_one(id, tonumber(amount)) end)
+    end
+end
+
 local function on_console(varlist)
     if varlist[0] ~= "OnConsoleMessage" then return false end
     if not varlist[1] then return false end
 
     local msg = varlist[1]:gsub("`.", "")
+
+    local sender, text = msg:match(">>%s*from%s*%((.-)%)%s*in%s*%[.-%]%s*>%s*(.*)$")
+    if sender and text then
+        sender = sender:gsub("^@", "")
+        handle_pm(sender, text)
+        return false
+    end
+
     local attacker, victim = msg:match("%(([^%)]+)%)%s*Used Duct Tape On Player%s*%(([^%)]+)%)")
     if not attacker or not victim then return false end
 
@@ -161,6 +267,9 @@ local function command_handler(type, packet)
             log("`4Auto Mute: `wOFF")
         end
         return true
+    elseif cmd == "/dropall" then
+        RunThread(drop_all)
+        return true
     end
 
     return false
@@ -169,5 +278,6 @@ end
 AddCallback("guard_cmd", "OnPacket", command_handler)
 AddCallback("guard_logs", "OnVarlist", on_console)
 AddCallback("guard_dialog", "OnVarlist", dialog_hook)
+AddCallback("guard_drop_dialog", "OnVarlist", drop_dialog_hook)
 
 log("`2/cur buat curse yg ngemute /mut buat mute yg ngemute, ketik 2'nya jg bisa")
